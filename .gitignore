@@ -216,3 +216,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+ungitable/
+
+.mcp.json
+
+# uiscope
+#   Source recordings; the scan cache alone is ~415 MB for a 2h session.
+*.mp4
+work/
+bundle/
