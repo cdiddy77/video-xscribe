@@ -1,6 +1,7 @@
-"""Stage 3 - capture.
+"""Stage 4 - capture.
 
-Pulls the full-resolution PNG for each selected keyframe.
+Pulls the full-resolution image for each selected keyframe - PNG by default,
+JPEG on request for long or camera-heavy videos where lossless frames add up.
 
 Optionally composites a cursor motion trail. Mouse movement carries a lot of
 demonstrator intent ("this column is the foreign key" while hovering over it)
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +91,7 @@ def draw_trail(img: Image.Image, pts: list[tuple[float, float]]) -> Image.Image:
 
 
 def run(workdir: str, cursor_trail: bool = False, force: bool = False,
+        image_format: str = "png", workers: int = 4,
         verbose: bool = True) -> list[dict]:
     work = Path(workdir)
     meta = json.loads((work / "scan.json").read_text())
@@ -98,16 +101,40 @@ def run(workdir: str, cursor_trail: bool = False, force: bool = False,
     outdir = work / "frames"
     outdir.mkdir(parents=True, exist_ok=True)
 
-    ok = 0
-    for i, kf in enumerate(kfs):
-        dest = outdir / f"{kf['id']}.png"
-        if dest.exists() and not force:
+    if not Path(video).is_file():
+        raise SystemExit(f"the scanned video is gone: {video}")
+    ext = {"png": "png", "jpg": "jpg", "jpeg": "jpg"}.get(image_format.lower())
+    if ext is None:
+        raise SystemExit(f"unsupported image format {image_format!r} - use png or jpg")
+
+    # `select` renumbers frames from f0000 every time it runs, so an image left
+    # by an earlier selection can carry the same id as a different moment. Each
+    # image is stamped with the timestamp it was taken at and reused only when
+    # that still matches.
+    stamp_path = outdir / ".captured.json"
+    # A frames directory written before stamps existed is taken on trust.
+    legacy = not stamp_path.exists()
+    try:
+        stamps = json.loads(stamp_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        stamps = {}
+
+    def one(kf) -> bool:
+        dest = outdir / f"{kf['id']}.{ext}"
+        want = [kf["t"], bool(cursor_trail)]
+        if dest.exists() and not force and (stamps.get(dest.name) == want or legacy):
             kf["image"] = f"frames/{dest.name}"
-            ok += 1
-            continue
-        if not media.grab_frame(video, kf["t"], dest):
+            stamps[dest.name] = want
+            return True
+        for stale in outdir.glob(f"{kf['id']}.*"):
+            stale.unlink()
+        # The container's duration is often the audio's, which can outlast the
+        # picture by a fraction of a second; a sample in that tail has no frame
+        # to decode, so step back to the last one that exists.
+        if not any(media.grab_frame(video, kf["t"] - back, dest)
+                   for back in (0.0, 0.25, 0.5, 1.0)):
             kf["image"] = None
-            continue
+            return False
         if cursor_trail:
             try:
                 pts = track_cursor(video, kf["t"])
@@ -119,9 +146,22 @@ def run(workdir: str, cursor_trail: bool = False, force: bool = False,
             except Exception as exc:  # trail is a nicety, never fatal
                 kf["cursor_error"] = str(exc)
         kf["image"] = f"frames/{dest.name}"
-        ok += 1
-        if verbose and (i + 1) % 25 == 0:
-            print(f"[capture]   {i + 1}/{len(kfs)}", flush=True)
+        stamps[dest.name] = want
+        return True
+
+    ok = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for i, good in enumerate(pool.map(one, kfs)):
+            ok += good
+            if verbose and (i + 1) % 100 == 0:
+                print(f"[capture]   {i + 1}/{len(kfs)}", flush=True)
+
+    # frames from an earlier, longer selection that nothing refers to any more
+    live = {Path(kf["image"]).name for kf in kfs if kf.get("image")}
+    for p in outdir.iterdir():
+        if p.name != stamp_path.name and p.name not in live:
+            p.unlink()
+    stamp_path.write_text(json.dumps({k: v for k, v in stamps.items() if k in live}))
 
     (work / "keyframes.json").write_text(json.dumps(doc, indent=2))
     if verbose:

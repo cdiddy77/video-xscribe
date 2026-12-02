@@ -1,7 +1,7 @@
 """Transcript parsing and cue scoring - pure text, no video needed."""
 from __future__ import annotations
 
-from uiscope import srtparse
+from xscribe import srtparse
 
 SAMPLE = """1
 00:00:01,000 --> 00:00:03,500
@@ -86,7 +86,7 @@ def test_repeated_term_counts_once():
 
 
 def test_schema_only_cue_falls_below_the_default_deixis_gate():
-    from uiscope.select import DEFAULTS
+    from xscribe.select import DEFAULTS
     score, _ = srtparse.score_cue("The status.")
     assert score < DEFAULTS["deixis_min_score"]
 

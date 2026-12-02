@@ -1,4 +1,4 @@
-"""Entry point for `python -m uiscope`."""
+"""Entry point for `python -m xscribe`."""
 from __future__ import annotations
 
 import sys

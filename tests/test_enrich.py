@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from uiscope.enrich import _parse_caption
+from xscribe.enrich import _parse_caption
 
 GOOD = '{"kind": "list_view", "title": "Cases", "fields": [{"label": "Status"}]}'
 

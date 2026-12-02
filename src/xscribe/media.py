@@ -20,15 +20,25 @@ def require_ffmpeg() -> None:
 
 
 def probe(video: str | Path) -> dict:
-    """Return {duration, width, height, fps} for the first video stream."""
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height,avg_frame_rate:format=duration",
+    """Return {duration, width, height, fps, has_audio} for a video file.
+
+    Width, height and fps describe the first video stream.
+    """
+    if not Path(video).is_file():
+        raise SystemExit(f"no such file: {video}")
+    r = subprocess.run(
+        ["ffprobe", "-v", "error",
+         "-show_entries", "stream=codec_type,width,height,avg_frame_rate:format=duration",
          "-of", "json", str(video)],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    data = json.loads(out)
-    st = (data.get("streams") or [{}])[0]
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        raise SystemExit(f"ffprobe could not read {video}:\n{r.stderr.strip()[-2000:]}")
+    data = json.loads(r.stdout)
+    streams = data.get("streams") or []
+    st = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if st is None:
+        raise SystemExit(f"{video} has no video stream.")
     num, _, den = (st.get("avg_frame_rate") or "0/1").partition("/")
     try:
         fps = float(num) / float(den) if float(den) else 0.0
@@ -39,7 +49,25 @@ def probe(video: str | Path) -> dict:
         "width": int(st.get("width", 0)),
         "height": int(st.get("height", 0)),
         "fps": fps,
+        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
     }
+
+
+def auto_scan_size(video_w: int, video_h: int, width: int | None = None,
+                   height: int | None = None) -> tuple[int, int]:
+    """Scan resolution for a video, keeping its aspect ratio.
+
+    160 wide is enough to see a dropdown open on a 1080p recording; above that
+    the local change metric starts losing small panels, so the width doubles.
+    The height follows the source, so a 4:3 or portrait video is not squashed
+    into 16:9 on its way into the change detector.
+    """
+    if width is None:
+        width = 160 if video_w <= 1920 else 320
+    if height is None:
+        height = round(width * video_h / video_w) if video_w else 90
+    # the change grid is 9 rows by 16 columns and needs a pixel per cell
+    return max(int(width), 16), max(int(height), 9)
 
 
 def decode_gray_stream(video: str | Path, fps: float, width: int, height: int):
@@ -52,7 +80,7 @@ def decode_gray_stream(video: str | Path, fps: float, width: int, height: int):
     surface the actual ffmpeg error instead of silently yielding no frames.
     """
     cmd = [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", str(video),
+        "ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-map", "0:v:0",
         "-vf", f"fps={fps},scale={width}:{height}:flags=area,format=gray",
         "-f", "rawvideo", "-pix_fmt", "gray", "-",
     ]
@@ -78,12 +106,18 @@ def decode_gray_stream(video: str | Path, fps: float, width: int, height: int):
 
 
 def grab_frame(video: str | Path, t: float, dest: str | Path) -> bool:
-    """Extract a single full-resolution PNG at timestamp t."""
+    """Extract a single full-resolution frame at timestamp t.
+
+    The format follows the extension of `dest`: .png is lossless, .jpg is
+    several times smaller and fine for anything that is not small text.
+    """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    quality = ["-q:v", "2"] if dest.suffix.lower() in (".jpg", ".jpeg") else []
     r = subprocess.run(
         ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{max(t, 0):.3f}",
-         "-i", str(video), "-frames:v", "1", "-update", "1", str(dest)],
+         "-i", str(video), "-map", "0:v:0", "-frames:v", "1", *quality,
+         "-update", "1", str(dest)],
         capture_output=True, text=True,
     )
     return r.returncode == 0 and dest.exists() and dest.stat().st_size > 0

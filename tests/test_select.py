@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from uiscope import select
+from xscribe import select
 
 FPS = 4.0
 N = 40
@@ -180,3 +180,91 @@ def test_max_frames_keeps_the_highest_value_triggers(tmp_path):
     out = select.run(str(work), None, verbose=False, period=3.0, max_frames=1)
     assert len(out) == 1
     assert out[0]["trigger"] == "change"
+
+
+# --- interval sampling ------------------------------------------------------
+
+def test_the_default_interval_is_one_second():
+    assert select.DEFAULTS["period"] == 1.0
+
+
+def test_interval_timestamps_do_not_drift():
+    got = select._periodic_candidates({"duration": 3600.0}, _cfg(period=0.1))
+    assert got[-1]["t"] == 3599.9
+    assert len(got) == 35999
+
+
+def test_keep_all_retains_every_sample_of_a_static_video(tmp_path):
+    """The minimum bar: with dedup off, one frame per interval, no exceptions."""
+    work = _fake_scan(tmp_path, [0] * N)
+    out = select.run(str(work), None, verbose=False, period=1.0, keep_all=True)
+    assert [k["t"] for k in out] == [float(t) for t in range(1, 10)]
+    assert all(k["also_at"] == [] for k in out)
+
+
+def test_a_one_second_interval_is_not_halved_by_the_dedup_window(tmp_path):
+    # min_gap defaults to 1.2s, wider than the interval; it has to give way
+    work = _fake_scan(tmp_path, [0] * N)
+    select.run(str(work), None, verbose=False, period=1.0, keep_all=True)
+    cfg = json.loads((work / "keyframes.json").read_text())["config"]
+    assert cfg["min_gap"] == 0.75
+
+
+def test_an_explicit_min_gap_is_respected(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    out = select.run(str(work), None, verbose=False, period=1.0, keep_all=True,
+                     min_gap=2.5)
+    assert [k["t"] for k in out] == [1.0, 4.0, 7.0]
+
+
+def test_a_static_video_still_collapses_by_default(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    out = select.run(str(work), None, verbose=False)
+    assert len(out) == 1
+    assert out[0]["also_at"] == [float(t) for t in range(2, 10)]
+
+
+# --- transcript resolution and profiles -------------------------------------
+
+SRT = "1\n00:00:02,000 --> 00:00:04,000\nThe status field is a foreign key.\n"
+
+
+def test_the_transcribed_srt_is_picked_up_without_being_named(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    (work / "transcript.srt").write_text(SRT)
+    select.run(str(work), None, verbose=False)
+    assert len(json.loads((work / "cues.json").read_text())) == 1
+
+
+def test_an_explicit_srt_beats_the_transcribed_one(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    (work / "transcript.srt").write_text(SRT)
+    mine = tmp_path / "mine.srt"
+    mine.write_text("1\n00:00:01,000 --> 00:00:02,000\nCorrected by hand.\n")
+    select.run(str(work), str(mine), verbose=False)
+    assert json.loads((work / "cues.json").read_text())[0]["text"] == "Corrected by hand."
+
+
+def test_a_missing_srt_is_an_error_not_a_silent_fallback(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    with pytest.raises(SystemExit, match="no such transcript"):
+        select.run(str(work), str(tmp_path / "typo.srt"), verbose=False)
+
+
+def test_rerunning_without_a_transcript_clears_the_old_cues(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    (work / "cues.json").write_text('[{"start": 1, "end": 2, "text": "old"}]')
+    select.run(str(work), None, verbose=False)
+    assert json.loads((work / "cues.json").read_text()) == []
+
+
+def test_schema_vocabulary_only_triggers_under_the_ui_profile(tmp_path):
+    work = _fake_scan(tmp_path, [0] * N)
+    (work / "transcript.srt").write_text(SRT)
+    select.run(str(work), None, verbose=False, profile="ui")
+    ui = json.loads((work / "cues.json").read_text())[0]
+    select.run(str(work), None, verbose=False, profile="general")
+    general = json.loads((work / "cues.json").read_text())[0]
+    assert "foreign key" in ui["hits"] and ui["score"] >= 2
+    assert general["score"] == 0
+    assert json.loads((work / "keyframes.json").read_text())["config"]["profile"] == "general"

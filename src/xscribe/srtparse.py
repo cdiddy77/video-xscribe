@@ -35,10 +35,27 @@ def parse_srt(path: str | Path) -> list[dict]:
     return cues
 
 
+def _srt_time(t: float) -> str:
+    ms = int(round(max(t, 0.0) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(cues: list[dict], path: str | Path) -> None:
+    """Write [{start, end, text}] as an SRT file that `parse_srt` reads back."""
+    blocks = [f"{i}\n{_srt_time(c['start'])} --> {_srt_time(c['end'])}\n{c['text']}\n"
+              for i, c in enumerate(cues, 1)]
+    Path(path).write_text("\n".join(blocks), encoding="utf-8")
+
+
 # --- trigger vocabulary -----------------------------------------------------
 # STRONG: the speaker is pointing at something on screen right now.
 # ACTION: an interaction is about to happen or just happened.
 # SCHEMA: domain/data-model vocabulary worth capturing even without deixis.
+#         Only meaningful when the video is a software walkthrough, so it is
+#         scored only under the `ui` profile.
 
 STRONG = [
     r"\bright here\b", r"\bover here\b", r"\bup here\b", r"\bdown here\b", r"\bin here\b",
@@ -81,11 +98,14 @@ _SCHEMA_RE = [re.compile(p, re.I) for p in SCHEMA]
 W_STRONG, W_ACTION, W_SCHEMA = 2, 1, 1
 
 
-def score_cue(text: str) -> tuple[int, list[str]]:
+def score_cue(text: str, schema: bool = True) -> tuple[int, list[str]]:
     """Return (score, matched terms) for one transcript cue."""
     hits: list[str] = []
     score = 0
-    for group, weight in ((_STRONG_RE, W_STRONG), (_ACTION_RE, W_ACTION), (_SCHEMA_RE, W_SCHEMA)):
+    groups = [(_STRONG_RE, W_STRONG), (_ACTION_RE, W_ACTION)]
+    if schema:
+        groups.append((_SCHEMA_RE, W_SCHEMA))
+    for group, weight in groups:
         seen = set()
         for rx in group:
             m = rx.search(text)
@@ -99,10 +119,10 @@ def score_cue(text: str) -> tuple[int, list[str]]:
     return score, hits
 
 
-def score_cues(cues: list[dict]) -> list[dict]:
+def score_cues(cues: list[dict], schema: bool = True) -> list[dict]:
     out = []
     for c in cues:
-        s, hits = score_cue(c["text"])
+        s, hits = score_cue(c["text"], schema)
         d = dict(c)
         d["score"], d["hits"] = s, hits
         out.append(d)

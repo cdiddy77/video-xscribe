@@ -1,22 +1,23 @@
 [project]
-name = "uiscope"
-version = "0.1.0"
-description = "Turn a UI screen recording plus its transcript into an agent-readable bundle."
+name = "video-xscribe"
+version = "0.2.0"
+description = "Turn any video with speech and on-screen text into a transcript-plus-screenshots bundle an agent can read."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
+license-files = ["LICENSE"]
 dependencies = [
     "numpy>=1.24",
     "pillow>=10.0",
+    # Speech and on-screen text are the two things this tool exists to
+    # extract, so neither is an optional extra. pytesseract still needs the
+    # `tesseract` binary on PATH, which pip cannot install.
+    "faster-whisper>=1.0",
+    "pytesseract>=0.3.10",
 ]
 
-[project.optional-dependencies]
-# OCR is where most of the schema signal lives, but it also needs the
-# `tesseract` binary on PATH, which pip cannot install.
-ocr = ["pytesseract>=0.3.10"]
-
 [project.scripts]
-uiscope = "uiscope.cli:main"
+xscribe = "xscribe.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
@@ -26,7 +27,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/uiscope"]
+packages = ["src/xscribe"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

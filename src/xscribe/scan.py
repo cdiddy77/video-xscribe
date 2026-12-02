@@ -9,6 +9,9 @@ One cheap decode pass over the video at low resolution. Produces:
 The frame cache is what makes later stages fast: change stabilisation and
 cursor tracking both need to look at neighbouring frames without re-decoding.
 Cost is roughly (w*h) bytes per scanned frame - ~415 MB for 2h at 4fps/160x90.
+
+The scan size follows the video: 160 wide (320 above 1080p), with the height
+taken from the source aspect ratio.
 """
 from __future__ import annotations
 
@@ -20,13 +23,14 @@ import numpy as np
 from . import media
 
 
-def run(video: str, workdir: str, fps: float = 4.0, width: int = 160, height: int = 90,
-        local_topk: int = 4, verbose: bool = True) -> dict:
+def run(video: str, workdir: str, fps: float = 4.0, width: int | None = None,
+        height: int | None = None, local_topk: int = 4, verbose: bool = True) -> dict:
     media.require_ffmpeg()
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
 
     info = media.probe(video)
+    width, height = media.auto_scan_size(info["width"], info["height"], width, height)
     if verbose:
         dur = info["duration"]
         print(f"[scan] {video}  {info['width']}x{info['height']}  "
@@ -75,6 +79,7 @@ def run(video: str, workdir: str, fps: float = 4.0, width: int = 160, height: in
         "video_width": info["width"],
         "video_height": info["height"],
         "video_fps": info["fps"],
+        "has_audio": info["has_audio"],
         "deltas": deltas,
         "block_deltas": block_deltas,
     }

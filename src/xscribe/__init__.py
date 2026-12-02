@@ -1,7 +1,7 @@
-"""uiscope - build an agent-readable artifact from a UI screen recording."""
+"""xscribe - turn a video into a transcript-plus-screenshots bundle an agent can read."""
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "assemble",
@@ -9,7 +9,9 @@ __all__ = [
     "cli",
     "enrich",
     "media",
+    "profiles",
     "scan",
     "select",
     "srtparse",
+    "transcribe",
 ]

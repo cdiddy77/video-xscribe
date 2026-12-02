@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 """A minimal OpenAI-compatible vision endpoint backed by transformers.
 
-`uiscope enrich` speaks to any `/v1/chat/completions` that accepts an image in
+`xscribe enrich` speaks to any `/v1/chat/completions` that accepts an image in
 the message content. This serves one locally so that captioning does not depend
 on an external service existing.
 
     python tools/vlm_server.py --model Qwen/Qwen2.5-VL-7B-Instruct --port 8001
-    uiscope -w work enrich --vlm-base-url http://localhost:8001/v1 \
+    xscribe -w work enrich --vlm-base-url http://localhost:8001/v1 \
                            --vlm-model Qwen/Qwen2.5-VL-7B-Instruct
 
 Only the two routes `enrich` uses are implemented, and only the request fields
@@ -20,7 +20,7 @@ Serialising instead made a 900-token caption take ~58s; batching is what makes
 a few hundred frames practical. Run `enrich --workers 8` to keep the batch fed.
 
 Needs its own environment (torch, transformers, accelerate, fastapi, uvicorn),
-which is intentionally not a dependency of uiscope itself.
+which is intentionally not a dependency of xscribe itself.
 """
 from __future__ import annotations
 

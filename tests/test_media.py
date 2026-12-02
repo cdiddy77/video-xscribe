@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from uiscope import media
+from xscribe import media
 
 
 def test_hamming_counts_differing_bits():
@@ -107,3 +107,20 @@ def test_topk_is_clamped_to_the_available_cells():
 
 def test_topk_mean_returns_one_value_per_frame():
     assert media.topk_mean(np.zeros((7, 9, 16), dtype=np.float16), 4).shape == (7,)
+
+
+# --- scan size ---------------------------------------------------------------
+
+def test_scan_size_follows_the_aspect_ratio():
+    assert media.auto_scan_size(1920, 1080) == (160, 90)
+    assert media.auto_scan_size(1440, 1080) == (160, 120)      # 4:3
+    assert media.auto_scan_size(1080, 1920) == (160, 284)      # portrait
+
+
+def test_scan_size_doubles_above_1080p():
+    assert media.auto_scan_size(3840, 2160) == (320, 180)
+
+
+def test_explicit_scan_size_wins_and_tiny_values_are_clamped():
+    assert media.auto_scan_size(1920, 1080, 240, 100) == (240, 100)
+    assert media.auto_scan_size(1920, 1080, 8, 4) == (16, 9)

@@ -1,4 +1,4 @@
-"""Stage 2 - select.
+"""Stage 3 - select.
 
 Three trigger sources, unioned then deduplicated:
 
@@ -12,7 +12,13 @@ Three trigger sources, unioned then deduplicated:
             top-k mean rather than the single max is what keeps a moving cursor
             from firing it - a cursor lights one cell, a panel lights several
             adjacent ones.
-  periodic  a floor so there are no dark gaps.
+  periodic  the guarantee: one sample every `period` seconds (default 1), so
+            nothing that stays on screen for a second can be missed, whatever
+            the other two triggers make of it.
+
+Sampling that densely is only affordable because of the deduplication below: a
+slide that sits on screen for a minute is sampled sixty times and kept once.
+`keep_all` turns that off, for when every sample has to survive.
 
 Deduplication is two-pass: temporal (collapse candidates within min_gap) then
 perceptual (drop frames near-identical to one already accepted). The perceptual
@@ -29,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import media, scan as scan_mod, srtparse
+from . import media, profiles, scan as scan_mod, srtparse
 
 # Two different notions of priority, and conflating them is a bug.
 # VALUE ranks how much a trigger tells us: narration beats pixels.
@@ -51,8 +57,10 @@ DEFAULTS = dict(
     stable_run=2,            # frames of quiet required
     max_wait=2.5,            # seconds before we give up waiting for a settle
     settle_pad=0.15,         # extra pause after settle, seconds
-    period=20.0,             # periodic floor, seconds
-    min_gap=1.2,             # temporal dedup window, seconds
+    period=1.0,              # sampling interval, seconds
+    min_gap=1.2,             # temporal dedup window, seconds (capped below period)
+    keep_all=False,          # skip perceptual dedup: keep every sample
+    profile=profiles.DEFAULT,
     dup_threshold=6,         # hamming below this = candidate duplicate...
     dup_pixel=1.5,           # ...and mean abs intensity distance below this too
     dup_lookback=40,         # how many accepted frames to compare against
@@ -115,11 +123,25 @@ def _change_candidates(meta, local, cfg):
 
 
 def _periodic_candidates(meta, cfg):
-    out, t = [], cfg["period"]
-    while t < meta["duration"]:
-        out.append({"t": t, "source": "periodic", "score": 0, "cue": None})
-        t += cfg["period"]
+    out, period = [], cfg["period"]
+    if period <= 0:
+        return out
+    # i * period rather than a running sum, which drifts over a long video
+    i = 1
+    while i * period < meta["duration"]:
+        out.append({"t": round(i * period, 3), "source": "periodic", "score": 0, "cue": None})
+        i += 1
     return out
+
+
+def resolve_srt(workdir: str, srt: str | None) -> str | None:
+    """An explicit transcript wins; otherwise use the one `transcribe` wrote."""
+    if srt:
+        if not Path(srt).is_file():
+            raise SystemExit(f"no such transcript: {srt}")
+        return srt
+    own = Path(workdir) / "transcript.srt"
+    return str(own) if own.exists() else None
 
 
 def run(workdir: str, srt: str | None = None, verbose: bool = True, **overrides) -> list[dict]:
@@ -132,9 +154,21 @@ def run(workdir: str, srt: str | None = None, verbose: bool = True, **overrides)
     if overrides.get("local_topk") is None and "local_topk" in meta:
         cfg["local_topk"] = meta["local_topk"]
 
-    cues = srtparse.score_cues(srtparse.parse_srt(srt)) if srt else []
-    if cues:
-        (work / "cues.json").write_text(json.dumps(cues))
+    # A dedup window wider than the sampling interval would merge neighbouring
+    # samples and quietly halve the rate the user asked for.
+    if overrides.get("min_gap") is None and cfg["period"] > 0:
+        cfg["min_gap"] = round(min(cfg["min_gap"], 0.75 * cfg["period"]), 3)
+
+    profile = profiles.get(cfg["profile"])
+    srt = resolve_srt(workdir, srt)
+    cues = (srtparse.score_cues(srtparse.parse_srt(srt), schema=profile.schema_vocab)
+            if srt else [])
+    # Always rewritten, so re-running without a transcript does not leave the
+    # previous run's cues behind for `enrich` and `assemble` to pick up.
+    (work / "cues.json").write_text(json.dumps(cues))
+    if verbose:
+        print(f"[select] transcript: {len(cues)} cues from {srt}" if srt
+              else "[select] no transcript - pixel and periodic triggers only")
 
     local = local_metric(workdir, meta["n_frames"], cfg["local_topk"])
     if cfg["local_threshold"] is None:
@@ -192,7 +226,7 @@ def run(workdir: str, srt: str | None = None, verbose: bool = True, **overrides)
         # indistinguishable from its own background. Deduping those away loses
         # exactly the frames that carry enum domains. Redundancy is bounded by
         # min_gap and max_frames instead.
-        if "change" not in m["sources"]:
+        if "change" not in m["sources"] and not cfg["keep_all"]:
             for prev in reversed(accepted[-cfg["dup_lookback"]:]):
                 if (media.hamming(prev["hash"], h) < cfg["dup_threshold"]
                         and float(np.abs(prev["desc"] - desc).mean()) < cfg["dup_pixel"]):

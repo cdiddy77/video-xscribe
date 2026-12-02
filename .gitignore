@@ -221,8 +221,13 @@ ungitable/
 
 .mcp.json
 
-# uiscope
-#   Source recordings; the scan cache alone is ~415 MB for a 2h session.
+# xscribe
+#   Source recordings and everything built from them. The scan cache alone is
+#   ~415 MB for a 2h video.
 *.mp4
+*.mkv
+*.mov
+*.webm
+*.xscribe/
 work/
 bundle/

@@ -1,4 +1,4 @@
-"""Make `import uiscope` work without an install.
+"""Make `import xscribe` work without an install.
 
 `uv sync` installs the project itself, so this is redundant under `uv run
 pytest`. It is here so a bare `pytest` in a venv that only has the third-party

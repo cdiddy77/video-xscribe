@@ -1,170 +1,214 @@
-# uiscope
+# video-xscribe
 
-Turns a screen recording of a software demo plus its SRT transcript into a
-bundle that Claude Code (or any agent) can reason over to reconstruct the
-system — screens, entities, fields, enums, relationships.
+Turns a video into something an agent can read: what was said, and what was on
+screen while it was being said.
 
-Claude Code cannot ingest video. This produces the text-and-image artifact that
-stands in for it.
+```bash
+xscribe run talk.mp4
+```
+
+That transcribes the speech, samples the picture once a second, keeps the
+frames that differ from one another, OCRs them, and writes `talk.xscribe/` - a
+markdown index with the transcript and the frames interleaved in time order,
+plus the frames themselves.
+
+It is built for videos where people talk over something with text on it:
+recorded meetings and screen shares, lectures and conference talks, tutorials,
+product demos. Language models cannot take video as input; this produces the
+text-and-image artifact that stands in for it.
 
 ## Install
 
 ```bash
-uv sync                  # runtime deps + dev tooling
-uv sync --extra ocr      # add pytesseract — most of the schema signal lives in OCR
-```
-
-Two things `uv` cannot install for you:
-
-```bash
 sudo apt-get install ffmpeg tesseract-ocr    # or: brew install ffmpeg tesseract
+uv sync
 ```
 
-ffmpeg and ffprobe must be on PATH. Tesseract is only needed with the `ocr`
-extra; without it `enrich` skips OCR and says so.
+`ffmpeg`, `ffprobe` and `tesseract` must be on PATH; `uv` cannot install them.
+The first run downloads a Whisper model (about 500 MB for the default `small`)
+into the Hugging Face cache.
 
 ## Use
 
 ```bash
-uv run uiscope -w work all demo.mp4 --srt demo.srt -o bundle \
-    --cursor-trail \
-    --vlm-base-url http://10.0.0.34:8000/v1 --vlm-model qwen3-vl
+uv run xscribe run talk.mp4                       # -> talk.xscribe/
+uv run xscribe run talk.mp4 -o out --interval 5   # sample every 5s instead of 1s
+uv run xscribe run talk.mp4 --srt talk.srt        # bring your own transcript
+uv run xscribe run talk.mp4 --no-transcribe       # frames and OCR only
+uv run xscribe --profile ui run demo.mp4          # reconstructing an app from a demo
 ```
 
-Or one stage at a time — each is cached and resumable, and `select` never
-re-decodes the video, so it is cheap to re-tune:
+Then point an agent at the output directory and tell it to read
+`README_FOR_AGENT.md`.
 
-```bash
-uv run uiscope -w work scan demo.mp4
-uv run uiscope -w work select --srt demo.srt --period 15 --max-frames 400
-uv run uiscope -w work capture --cursor-trail
-uv run uiscope -w work enrich --vlm-base-url http://10.0.0.34:8000/v1
-uv run uiscope -w work assemble -o bundle
+### What you get
+
+```
+talk.xscribe/
+    README_FOR_AGENT.md   how to read the rest
+    index.md              transcript and frames, interleaved by timestamp
+    manifest.json         the same frames as structured records
+    transcript.srt        the transcript on its own
+    frames/f0000.png ...  full-resolution frames
+    ocr/f0000.txt ...     OCR text per frame, greppable
+    .work/                caches; safe to delete once you are done re-running
 ```
 
-`python -m uiscope ...` works identically inside an activated environment.
+[`docs/example-index.md`](docs/example-index.md) is the `index.md` from a
+24-second, three-slide test video.
 
-Then point an agent at `bundle/` and tell it to read `README_FOR_AGENT.md`.
+### The options that matter
 
-## Stages
-
-| stage | does | cost on 2h |
+| flag | default | |
 |---|---|---|
-| `scan` | one low-res decode pass → frame cache, hash timeline, local-change grid | a few min, ~415 MB cache |
-| `select` | merge transcript / pixel / periodic triggers → keyframe list | seconds |
-| `capture` | full-res PNG per keyframe, optional cursor trail | ~1–4 min |
-| `enrich` | OCR + structured VLM caption per frame | depends on endpoint |
-| `assemble` | `index.md`, `manifest.json`, `frames/`, `ocr/` | seconds |
+| `--interval N` | `1` | sample the picture every N seconds |
+| `--keep-all` | off | keep every sample, even when nothing changed |
+| `--max-frames N` | none | cap the number of frames, best-scoring kept |
+| `--image-format` | `png` | `jpg` is several times smaller |
+| `--asr-model` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3` |
+| `--language` | detect | spoken language, e.g. `en` |
+| `--ocr-lang` | `eng` | tesseract languages, e.g. `eng+deu` |
+| `--srt FILE` | | use this transcript; skip transcription |
+| `--vlm-base-url` | | add vision-model captions (see [Captions](#captions)) |
+| `--profile` | `general` | `ui` for software walkthroughs (see [Profiles](#profiles)) |
 
-## Triggers
+`xscribe run --help` lists the rest.
 
-Three sources, unioned then deduplicated:
+## How frames are chosen
 
-- **deixis** — the narrator is pointing at something (`if I click here`,
-  `notice`, `this brings up`). Fires at offsets *after* the cue start, because
-  narration leads action by roughly half a second to two seconds. SRT has no
-  word-level timings, so the offsets (`0.6, 1.8, 3.2s`) are a spread rather than
-  a point estimate; three grabs is cheaper than missing the moment.
-- **change** — two pixel metrics. A global perceptual hash catches page
-  navigations. A local grid metric catches dropdowns, tooltips and validation
-  errors, which barely move the global hash at all.
-- **periodic** — a floor, default every 20s, so there are no dark gaps.
+The guarantee is the interval: the picture is sampled every `--interval`
+seconds, so anything that stays on screen that long is seen.
 
-## Three things the test run settled
+Sampling that densely would be useless without deduplication - a slide that
+sits there for a minute would appear sixty times. So each sample is compared
+with the frames already kept, and one that looks the same is folded into the
+earlier frame, which records the other times it was seen (`also seen at ...`).
+On an hour-long screen recording a one-second interval comes out at around 470
+frames rather than 3,700. `--keep-all` turns the deduplication off.
 
-These were all found by running the pipeline against a synthetic session with a
+Two further triggers add frames at moments the interval would land near but not
+on:
+
+- **change** - the picture changed. A global perceptual hash catches whole-screen
+  changes (a new slide, a page navigation); a local grid metric catches small
+  ones (a dropdown opening, a tooltip, a line of terminal output), which barely
+  move the global hash. The frame is taken once the screen has *settled*, so a
+  half-drawn menu is not what gets captured.
+- **deixis** - the speaker is pointing at something (`as you can see here`,
+  `if I click this`, `notice`). Fires shortly after the cue starts, because
+  narration leads action by about half a second to two seconds.
+
+Every frame in the bundle lists the triggers that produced it.
+
+### Three things worth knowing before tuning
+
+These were found by running the pipeline against a synthetic session with a
 dropdown open for only 1.5 seconds. Each is a case where the obvious design is
-wrong, so they are worth knowing before you tune anything.
+wrong, and each is pinned by a test.
 
 **A global hash cannot see a dropdown.** Opening one moved the 64-bit dhash by 4
-bits where a page navigation moved it by 17 — under any threshold that isn't
-also firing on noise. Hence the local grid. But it has to be the mean of the
+bits where a page navigation moved it by 17 - under any threshold that isn't
+also firing on noise. Hence the local grid. It has to be the mean of the
 *absolute* per-pixel differences per cell, not the difference of cell means:
 dropdowns are dark text on a light panel over a light background, and the signed
 means cancel almost exactly. And the metric is the mean of the top-k cells
 rather than the single max, because a moving cursor lights one cell while a
-panel lights several adjacent ones — that change alone moved the cursor noise
-floor from 11.2 to 2.8 against a dropdown signal of 8.7.
+panel lights several adjacent ones.
 
 **Pixels decide *when*, narration decides *what*.** When a deixis candidate and a
-change candidate merge, the change timestamp must win. Deixis timing is a
-guessed offset from a cue start; the change timestamp is the observed moment the
-screen settled. Keeping the deixis time captured the instant *before* the
-dropdown opened — the frame looked fine and was useless. The two priorities are
-separate tables in `select.py` for this reason.
+change candidate merge, the change timestamp wins. Deixis timing is a guessed
+offset from a cue start; the change timestamp is the observed moment the screen
+settled. Keeping the deixis time captured the instant *before* the dropdown
+opened.
 
-**Never dedup a change-triggered frame.** At scan resolution a small panel over
-its own background is nearly indistinguishable from the background, so
-perceptual dedup discards exactly the frames carrying enum domains. The change
-detector has already proven the screen differs; redundancy is bounded by
-`min_gap` and `--max-frames` instead.
+**A change-triggered frame is never deduplicated.** At scan resolution a small
+panel over its own background is nearly indistinguishable from the background,
+so perceptual dedup would discard exactly the frames worth keeping. The change
+detector has already established that the screen differs.
 
-After all three fixes the 1.5s dropdown was captured and OCR recovered all four
-status values — the single highest-value frame in the session, and the one the
-naive design missed completely.
+## Stages
 
-## Tuning
+`run` is six stages. Each caches its output in the working directory and can be
+re-run on its own:
 
-`scan` prints the observed distributions of both change metrics; `select` prints
-the auto-chosen local threshold alongside the median and p99. If you are getting
-too many frames, raise `--change-threshold` and `--period`, or cap with
-`--max-frames` (keeps the best-scoring). Too few: lower `--deixis-min-score` to
-1, which fires on schema vocabulary alone.
+```bash
+uv run xscribe -w work scan talk.mp4
+uv run xscribe -w work transcribe
+uv run xscribe -w work select --interval 2 --max-frames 400
+uv run xscribe -w work capture
+uv run xscribe -w work enrich
+uv run xscribe -w work assemble -o bundle
+```
 
-For dense UIs at 4K, raise `--scan-width 320 --scan-height 180`. The default
-160×90 is tuned for 1080p; the local metric loses small panels below that.
+| stage | does | cost on a 1h video |
+|---|---|---|
+| `scan` | one low-res decode pass → frame cache and change timeline | 1-2 min, ~200 MB cache (4× that above 1080p) |
+| `transcribe` | Whisper → `transcript.srt` | 15-20 min on CPU with `small` |
+| `select` | interval + change + deixis triggers → keyframe list | seconds |
+| `capture` | one full-resolution image per keyframe | 1-2 min |
+| `enrich` | OCR per frame, optionally a caption per frame | a few min of OCR; captions depend on the endpoint |
+| `assemble` | writes the bundle | seconds |
 
-Budget roughly 150–400 keyframes for a 2h session. `index.md` stays in the low
-hundreds of KB, which fits in context; the PNGs are opened selectively.
+`select` never re-decodes the video, so it is cheap to re-tune: change the
+interval or the thresholds, then re-run `select`, `capture`, `enrich` and
+`assemble`. Frames, OCR and captions for moments that are still selected are
+reused.
 
-## Cursor trails
+`scan` prints the observed distributions of both change metrics and `select`
+prints the threshold it chose, which is where to look when you are getting too
+many frames (raise `--interval` or `--change-threshold`, or cap with
+`--max-frames`) or too few.
 
-`--cursor-trail` composites the pointer path over the preceding 2s as a fading
-orange line with an endpoint marker. Mouse movement carries a lot of
-demonstrator intent — "this column is the foreign key" while hovering over it —
-but produces almost no pixel change, so a still frame loses it entirely. The
-trail converts that temporal signal into a spatial one a vision model can read.
+## Transcripts
 
-Detection is heuristic: a short window is decoded at moderate resolution,
-consecutive frames are differenced, and the centroid is accepted only when the
-change is small and localised. When the screen is busy it reports nothing rather
-than guessing, so absence of a trail means low confidence, not a stationary
-mouse. If your recording has no visible cursor, leave the flag off.
+Transcription runs [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+locally. Whisper's own segments run up to 30 seconds, so the words are
+regrouped into cues of a sentence or so; the timestamps in `index.md` are then
+close enough to line speech up with frames.
+
+Whisper does not identify speakers, and it mishears names. If you have a better
+transcript - corrected by hand, or exported from a meeting tool with speaker
+labels - pass it with `--srt` and it is used as-is.
+
+A video with no audio track, or one with no detectable speech, produces a
+bundle of frames and OCR only, and `README_FOR_AGENT.md` says so.
 
 ## Captions
 
-`enrich` does two independent passes: OCR, and a structured caption from a
-vision model. The caption pass is what produces `kind`, `entities`, `fields`,
-`enum_values` and `relations` — the structure the agent filters on. OCR alone
-gives you raw text with no shape to it.
+OCR gives you the text on a frame with no shape to it. With `--vlm-base-url`,
+`enrich` also asks a vision model for a structured description of each frame -
+what kind of thing it is, its title, a summary, the key text, and whatever
+plain OCR loses (the structure of a table or chart, what a diagram connects).
 
-Nothing here assumes a running model. `--vlm-base-url` takes any
-OpenAI-compatible `/v1/chat/completions`; without it the pass is skipped and
-the bundle ships with `caption: null` on every frame. To serve one locally:
+It takes any OpenAI-compatible `/v1/chat/completions` endpoint; set
+`OPENAI_API_KEY` or `XSCRIBE_API_KEY` if it wants auth. Without the flag the
+pass is skipped and the bundle is OCR-only. Captions are cached per frame, so
+they can be added long after the first run:
 
 ```bash
-uv venv ungitable/vlm/.venv
-uv pip install --python ungitable/vlm/.venv/bin/python \
+uv run xscribe run talk.mp4 --vlm-base-url http://localhost:8001/v1 \
+    --vlm-model Qwen/Qwen2.5-VL-7B-Instruct --workers 8 --vlm-timeout 900
+```
+
+`--vlm-prompt-file` replaces the prompt. Whatever JSON keys the model returns
+are carried into `index.md` and `manifest.json`.
+
+To serve a model locally, `tools/vlm_server.py` is a minimal batching server
+for the Qwen2.5-VL family. It needs its own environment and is deliberately not
+a dependency of xscribe:
+
+```bash
+uv venv vlm-env
+uv pip install --python vlm-env/bin/python \
     --index-url https://download.pytorch.org/whl/cu130 torch torchvision
-uv pip install --python ungitable/vlm/.venv/bin/python \
+uv pip install --python vlm-env/bin/python \
     transformers accelerate fastapi uvicorn pillow huggingface_hub
 
-ungitable/vlm/.venv/bin/python tools/vlm_server.py \
+vlm-env/bin/python tools/vlm_server.py \
     --model Qwen/Qwen2.5-VL-7B-Instruct --port 8001 --batch-size 8
 ```
 
-Then point `enrich` at it. Captions are cached per frame, so this can be run
-long after `capture` without redoing any decode work:
-
-```bash
-uv run uiscope -w work enrich --vlm-base-url http://localhost:8001/v1 \
-    --vlm-model Qwen/Qwen2.5-VL-7B-Instruct --workers 8 --vlm-timeout 900
-uv run uiscope -w work assemble -o bundle
-```
-
-The torch index URL is CUDA-version specific; pick the one matching your
-driver. `tools/vlm_server.py` needs its own environment and is deliberately not
-a dependency of uiscope — the pipeline runs without it.
+The torch index URL is CUDA-version specific; pick the one matching your driver.
 
 Three things that will bite you:
 
@@ -175,30 +219,68 @@ Three things that will bite you:
   answers directly.
 - **Raise `--vlm-timeout` when the server batches.** A batching server holds
   each request until its batch fills, so the timeout has to cover the whole
-  batch. The 120s that suffices for one caption is not enough for eight.
-- **Match `--workers` to the server's batch size.** Batched decode is bound by
-  memory bandwidth, not compute: eight sequences through one forward pass cost
-  about what one costs. Leaving workers at 1 against a batching server gives up
-  most of the throughput — measured at 3.7x on a 7B model.
+  batch.
+- **Match `--workers` to the server's batch size.** Leaving workers at 1
+  against a batching server gives up most of the throughput - measured at 3.7x
+  on a 7B model.
+
+Captions are an index, not a record. They are generated and they contain
+errors; the frame is the ground truth.
+
+## Profiles
+
+A profile is what changes with the *subject* of the video: the caption prompt,
+which words in the transcript count as a trigger, and the instructions the
+bundle gives its reader.
+
+- **`general`** (default) - any video with speech and on-screen text.
+- **`ui`** - a walkthrough of a software application, where the goal is to
+  reconstruct the system. Captions extract entities, fields, enum values,
+  actions and relations; data-model vocabulary in the narration (`field`,
+  `foreign key`, `status`, `one-to-many`) triggers a capture; and
+  `README_FOR_AGENT.md` describes how to rebuild a schema from the result.
+
+Both are defined in `src/xscribe/profiles.py`.
+
+## Cursor trails
+
+`--cursor-trail` composites the pointer's path over the preceding 2 seconds
+onto each frame as a fading orange line. Mouse movement carries a lot of
+presenter intent - hovering over the thing being talked about - but produces
+almost no pixel change, so a still frame loses it. Detection is heuristic and
+conservative: when the screen is busy it draws nothing rather than guess.
+
+## Limits
+
+- Deduplication compares frames at scan resolution. A change small enough to
+  slip under both the change detector and the duplicate test - a single
+  character typed, say - can be folded into the previous frame. `--keep-all`
+  trades bundle size for certainty.
+- Camera footage changes constantly, so nearly every sample is kept: about one
+  frame per interval. Use a longer `--interval`, and `--image-format jpg`.
+- Tesseract is good at clean screen text and poor at handwriting, stylised
+  fonts and text over photographs. Captions do better on those.
+- One video stream and one audio stream are read - the first of each.
 
 ## Layout
 
 ```
-src/uiscope/
-    cli.py        argument parsing and stage dispatch
-    media.py      ffmpeg/ffprobe wrappers, perceptual hashing, change metrics
-    srtparse.py   SRT parsing and transcript trigger scoring
-    scan.py       stage 1
-    select.py     stage 2
-    capture.py    stage 3
-    enrich.py     stage 4
-    assemble.py   stage 5
-tests/            unit tests — no video or ffmpeg required
-docs/             example output
+src/xscribe/
+    cli.py         argument parsing and stage dispatch
+    media.py       ffmpeg/ffprobe wrappers, perceptual hashing, change metrics
+    srtparse.py    SRT reading and writing, transcript trigger scoring
+    profiles.py    per-subject prompts, vocabulary and reader instructions
+    scan.py        stage 1
+    transcribe.py  stage 2
+    select.py      stage 3
+    capture.py     stage 4
+    enrich.py      stage 5
+    assemble.py    stage 6
+tools/vlm_server.py   optional local caption server
+tests/                unit tests - no video, model or ffmpeg required
 ```
 
-Stage modules depend on `media` and `srtparse`, never on each other; they
-communicate only through files in the working directory.
+Stages communicate only through files in the working directory.
 
 ## Development
 
@@ -206,17 +288,12 @@ communicate only through files in the working directory.
 uv run pytest
 ```
 
-The tests cover the parts that can be exercised without a video: SRT parsing
-and cue scoring, the hashing and change metrics, and keyframe selection driven
-by a synthetic scan cache. The three findings in the section above are encoded
-as tests, so a regression on any of them fails rather than silently degrading
-the bundle. Anything touching ffmpeg is not covered.
+The tests cover what can be exercised without a video: SRT handling and cue
+scoring, regrouping words into cues, the hashing and change metrics, keyframe
+selection against a synthetic scan cache, caption parsing, and bundle assembly
+against a fake working directory. Anything that shells out to ffmpeg, Whisper
+or tesseract is not covered.
 
-## Notes
+## License
 
-- Transcript is optional. Without `--srt` you get pixel and periodic triggers
-  only, which is materially worse — the narration is half the signal.
-- `enrich` talks to any OpenAI-compatible `/v1/chat/completions`. Set
-  `OPENAI_API_KEY` if the endpoint wants auth.
-- OCR and captions are cached per frame; re-running only fills gaps unless you
-  pass `--force`.
+MIT
