@@ -23,14 +23,45 @@ import numpy as np
 from . import media
 
 
+def _fingerprint(video: str, fps: float, width: int, height: int, topk: int) -> dict:
+    """What a cached scan has to match to be reused."""
+    st = Path(video).stat()
+    return {"video": str(Path(video).resolve()), "size": st.st_size,
+            "mtime": int(st.st_mtime), "scan_fps": fps, "scan_width": width,
+            "scan_height": height, "local_topk": topk}
+
+
+def _cached(work: Path, fp: dict) -> dict | None:
+    try:
+        meta = json.loads((work / "scan.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if meta.get("fingerprint") != fp:
+        return None
+    cache = work / "frames.dat"
+    want = meta["n_frames"] * meta["scan_width"] * meta["scan_height"]
+    if not (cache.exists() and cache.stat().st_size == want
+            and (work / "hashes.npy").exists() and (work / "blocks.npy").exists()):
+        return None
+    return meta
+
+
 def run(video: str, workdir: str, fps: float = 4.0, width: int | None = None,
-        height: int | None = None, local_topk: int = 4, verbose: bool = True) -> dict:
+        height: int | None = None, local_topk: int = 4, force: bool = False,
+        verbose: bool = True) -> dict:
     media.require_ffmpeg()
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
 
     info = media.probe(video)
     width, height = media.auto_scan_size(info["width"], info["height"], width, height)
+    fp = _fingerprint(video, fps, width, height, local_topk)
+    if not force:
+        meta = _cached(work, fp)
+        if meta is not None:
+            if verbose:
+                print(f"[scan] cached: {meta['n_frames']} frames ({work})")
+            return meta
     if verbose:
         dur = info["duration"]
         print(f"[scan] {video}  {info['width']}x{info['height']}  "
@@ -69,6 +100,7 @@ def run(video: str, workdir: str, fps: float = 4.0, width: int | None = None,
     block_deltas = [round(float(x), 2) for x in media.topk_mean(barr, local_topk)]
 
     meta = {
+        "fingerprint": fp,
         "video": str(Path(video).resolve()),
         "scan_fps": fps,
         "scan_width": width,

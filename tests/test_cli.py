@@ -29,3 +29,11 @@ def test_all_is_kept_as_an_alias_for_run():
 def test_profile_is_a_global_flag():
     a = build_parser().parse_args(["--profile", "ui", "select"])
     assert _select_kwargs(a)["profile"] == "ui"
+
+
+def test_profile_is_also_accepted_after_run():
+    p = build_parser()
+    assert p.parse_args(["run", "v.mp4", "--profile", "ui"]).profile == "ui"
+    # and an unset copy after `run` does not clobber the global one
+    assert p.parse_args(["--profile", "ui", "run", "v.mp4"]).profile == "ui"
+    assert p.parse_args(["run", "v.mp4"]).profile is None

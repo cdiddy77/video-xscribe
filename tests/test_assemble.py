@@ -163,3 +163,14 @@ def test_reassembling_drops_frames_the_new_selection_no_longer_has(tmp_path):
     assemble.run(str(work), str(out), verbose=False)
     assert sorted(p.name for p in (out / "frames").iterdir()) == ["f0000.jpg"]
     assert sorted(p.name for p in (out / "ocr").iterdir()) == ["f0000.txt"]
+
+
+def test_answering_guidance_matches_what_the_bundle_has():
+    full = agent_readme(True)
+    assert "Cite a timestamp" in full
+    assert "Captions are an index" in full and "Speech recognition mishears" in full
+    bare = agent_readme(False, has_transcript=False)
+    assert "Cite a timestamp" in bare
+    assert "Captions are an index" not in bare
+    assert "Speech recognition mishears" not in bare
+    assert "there is no speech to go on" in bare

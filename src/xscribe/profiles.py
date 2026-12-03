@@ -127,6 +127,22 @@ _NO_TRANSCRIPT = """
 transcription was turned off. `index.md` holds frames only.
 """
 
+_ANSWERING = """
+## Answering from this bundle
+
+- Cite a timestamp (`00:14:32`) and a frame id (`f0123`) for each claim, so it
+  can be checked against the video.
+- Keep three things apart: what was said, what was shown, and what you
+  inferred from them.{names}{captions}
+- Before stating an exact value, name or number, or anything only one frame
+  supports, open that frame.
+- No new frame over a stretch of time means the picture did not visibly
+  change, not that nothing happened. A very small change - one character
+  typed, a cursor moving - can be folded into the frame before it.
+- If the bundle cannot answer the question - the text is unreadable, the
+  moment was not captured{no_speech} - say so rather than filling the gap.
+"""
+
 _CAVEATS = """
 ## Caveats
 
@@ -194,7 +210,16 @@ def agent_readme(has_captions: bool, profile: str | None = None,
         manifest_use=manifest_use,
         caption_note=(", each with a caption and an OCR excerpt" if has_captions
                       else ", each with an OCR excerpt"))
+    answering = _ANSWERING.format(
+        names=("\n- Speech recognition mishears names, product terms and numbers. "
+               "Where one\n  matters, confirm it against text on screen."
+               if has_transcript else ""),
+        captions=("\n- Captions are an index for finding frames, not a record of "
+                  "what they show.\n  Do not report a caption's claim without "
+                  "opening the frame." if has_captions else ""),
+        no_speech="" if has_transcript else ", there is no speech to go on")
     return (body
             + ("" if has_captions else _NO_CAPTIONS)
             + ("" if has_transcript else _NO_TRANSCRIPT)
+            + answering
             + _CAVEATS.format(generated=generated))

@@ -130,12 +130,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-transcribe", action="store_true",
                    help="do not transcribe speech; frames and OCR only")
     p.add_argument("--force", action="store_true",
-                   help="ignore cached transcript, frames, OCR and captions")
+                   help="ignore every cache and redo all stages")
+    # Also accepted after `run`, where people look for it. SUPPRESS keeps an
+    # unset copy here from overwriting the global one.
+    p.add_argument("--profile", choices=sorted(profiles.PROFILES),
+                   default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     for add in (_scan_args, _transcribe_args, _select_args, _capture_args, _enrich_args):
         add(p)
 
     p = sub.add_parser("scan", help="decode pass -> frame cache + change timeline")
     p.add_argument("video")
+    p.add_argument("--force", action="store_true")
     _scan_args(p)
 
     p = sub.add_parser("transcribe", help="speech -> transcript.srt")
@@ -169,7 +174,7 @@ def main(argv=None) -> int:
         work = a.work or str(out / ".work")
         if a.srt and not Path(a.srt).is_file():
             raise SystemExit(f"no such transcript: {a.srt}")
-        scan.run(a.video, work, a.fps, a.scan_width, a.scan_height)
+        scan.run(a.video, work, a.fps, a.scan_width, a.scan_height, force=a.force)
         if a.srt or a.no_transcribe:
             # an earlier run's transcript must not leak into this one
             (Path(work) / "transcript.srt").unlink(missing_ok=True)
@@ -186,7 +191,7 @@ def main(argv=None) -> int:
 
     work = a.work or "work"
     if a.cmd == "scan":
-        scan.run(a.video, work, a.fps, a.scan_width, a.scan_height)
+        scan.run(a.video, work, a.fps, a.scan_width, a.scan_height, force=a.force)
     elif a.cmd == "transcribe":
         transcribe.run(work, a.video, model=a.asr_model, language=a.language,
                        device=a.asr_device, force=a.force)

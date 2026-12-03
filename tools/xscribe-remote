@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# xscribe-remote - run xscribe on another machine and bring the bundle back.
+#
+#   xscribe-remote talk.mp4                       # -> ./talk.xscribe/
+#   xscribe-remote talk.mp4 -o out --interval 5   # any `xscribe run` flag works
+#
+# The video is copied to the host with rsync, `xscribe run` runs there over
+# ssh, and the finished bundle is copied back. This machine needs only ssh and
+# rsync; ffmpeg, tesseract, the models and xscribe itself live on the host.
+#
+# The host comes from, in order: --host NAME, $XSCRIBE_HOST, or the first line
+# of ~/.config/xscribe/host. It has to be reachable with a plain `ssh NAME`.
+#
+#   --host NAME   machine to run on
+#   --keep        leave the video and caches on the host afterwards, so a
+#                 re-run with different flags skips the upload and the scan
+#
+# Environment:
+#   XSCRIBE_REMOTE_CMD   xscribe on the host   (default: ~/.local/bin/xscribe)
+#   XSCRIBE_REMOTE_DIR   staging directory     (default: ~/.cache/xscribe-remote)
+set -euo pipefail
+
+die() { echo "xscribe-remote: $*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+host="${XSCRIBE_HOST:-}"
+keep=0
+video=""
+out=""
+uploads=()      # local files named by flags, sent alongside the video
+args=()         # everything else, passed through to `xscribe run`
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --host) [ $# -ge 2 ] || die "--host needs a name"; host="$2"; shift 2 ;;
+        --host=*) host="${1#*=}"; shift ;;
+        --keep) keep=1; shift ;;
+        -o|--out) [ $# -ge 2 ] || die "$1 needs a directory"; out="$2"; shift 2 ;;
+        --out=*) out="${1#*=}"; shift ;;
+        -w|--work) die "$1 is not supported: the working directory is on the host" ;;
+        --srt|--vlm-prompt-file)
+            # these name a file on *this* machine, so it has to travel too
+            [ $# -ge 2 ] || die "$1 needs a file"
+            [ -f "$2" ] || die "no such file: $2"
+            uploads+=("$2"); args+=("$1" "@@$(basename "$2")"); shift 2 ;;
+        -*) args+=("$1"); shift ;;
+        *)  if [ -z "$video" ] && [ -f "$1" ]; then video="$1"; else args+=("$1"); fi
+            shift ;;
+    esac
+done
+
+[ -n "$video" ] || { usage >&2; exit 2; }
+if [ -z "$host" ] && [ -r "$HOME/.config/xscribe/host" ]; then
+    host="$(head -n 1 "$HOME/.config/xscribe/host" | tr -d '[:space:]')"
+fi
+[ -n "$host" ] || die "no host. Pass --host NAME, set XSCRIBE_HOST, or put the
+name on the first line of ~/.config/xscribe/host"
+command -v rsync >/dev/null || die "rsync is not installed"
+
+name="$(basename "$video")"
+stem="${name%.*}"
+out="${out:-$stem.xscribe}"
+abs="$(cd "$(dirname "$video")" && pwd)/$name"
+# One staging directory per source file, so two videos that share a name do
+# not collide and a re-run of the same one finds its caches.
+key="$(printf '%s' "$(hostname):$abs" | cksum | cut -d' ' -f1)"
+safe="$(printf '%s' "$stem" | tr -c 'A-Za-z0-9._-' '_')"
+rcmd="${XSCRIBE_REMOTE_CMD:-~/.local/bin/xscribe}"
+rdir="${XSCRIBE_REMOTE_DIR:-~/.cache/xscribe-remote}/$safe-$key"
+SSH=(ssh -o ServerAliveInterval=30)
+
+echo "[remote] host $host, staging $rdir"
+"${SSH[@]}" "$host" "mkdir -p $rdir/in && test -x $rcmd" \
+    || die "cannot reach $host, or xscribe is not installed there at $rcmd"
+
+echo "[remote] uploading $name"
+rsync -a --partial --progress -e "${SSH[*]}" "$video" ${uploads[@]+"${uploads[@]}"} \
+    "$host:$rdir/in/"
+
+# Quote for the remote shell. Paths that start with ~ are left for it to expand.
+remote=("$rcmd" run "$rdir/in/$name" -o "$rdir/out")
+for a in ${args[@]+"${args[@]}"}; do
+    case "$a" in
+        @@*) remote+=("$rdir/in/${a#@@}") ;;
+        *)   remote+=("$a") ;;
+    esac
+done
+line=""
+for a in "${remote[@]}"; do
+    case "$a" in
+        "~/"*) line+=" ~/$(printf '%q' "${a#"~/"}")" ;;
+        *)     line+=" $(printf '%q' "$a")" ;;
+    esac
+done
+
+status=0
+"${SSH[@]}" "$host" "$line" || status=$?
+if [ "$status" -ne 0 ]; then
+    echo "xscribe-remote: the run failed on $host (exit $status). The upload and
+caches are kept in $rdir, so running the same command again resumes." >&2
+    exit "$status"
+fi
+
+echo "[remote] fetching bundle -> $out/"
+mkdir -p "$out"
+rsync -a --delete --exclude .work -e "${SSH[*]}" "$host:$rdir/out/" "$out/"
+
+if [ "$keep" -eq 0 ]; then
+    "${SSH[@]}" "$host" "rm -rf $rdir"
+else
+    echo "[remote] kept video and caches on $host in $rdir"
+fi
+echo
+echo "Done. Point an agent at $out/ and have it read README_FOR_AGENT.md."

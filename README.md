@@ -74,6 +74,41 @@ talk.xscribe/
 
 `xscribe run --help` lists the rest.
 
+## Running it from other machines
+
+If you have several machines and one of them is the obvious place to do the
+work, install xscribe there only and use `tools/xscribe-remote` everywhere
+else. It copies the video to that host with rsync, runs `xscribe run` there
+over ssh, and copies the finished bundle back. The other machines need only
+ssh and rsync - no ffmpeg, no tesseract, no models.
+
+On the host, once:
+
+```bash
+uv tool install --editable .      # puts xscribe at ~/.local/bin/xscribe
+```
+
+On each other machine, once - copy the script anywhere on your PATH and say
+which host to use:
+
+```bash
+mkdir -p ~/.config/xscribe && echo my-host > ~/.config/xscribe/host
+```
+
+Then, from any directory:
+
+```bash
+xscribe-remote talk.mp4                         # -> ./talk.xscribe/
+xscribe-remote talk.mp4 --interval 5 --profile ui
+xscribe-remote talk.mp4 --srt talk.srt          # local files are sent along
+```
+
+Every `xscribe run` flag is passed through. The host has to be reachable with
+a plain `ssh my-host`. The video and caches are removed from the host when the
+bundle has been fetched; `--keep` leaves them, so that a re-run with different
+flags skips the upload, the scan and the transcription. A failed run always
+keeps them, so the same command resumes.
+
 ## How frames are chosen
 
 The guarantee is the interval: the picture is sampled every `--interval`
@@ -152,7 +187,9 @@ uv run xscribe -w work assemble -o bundle
 `select` never re-decodes the video, so it is cheap to re-tune: change the
 interval or the thresholds, then re-run `select`, `capture`, `enrich` and
 `assemble`. Frames, OCR and captions for moments that are still selected are
-reused.
+reused. Running `run` again does the same thing: the scan and the transcript
+are reused as long as the video file has not changed, and `--force` redoes
+everything.
 
 `scan` prints the observed distributions of both change metrics and `select`
 prints the threshold it chose, which is where to look when you are getting too
@@ -276,6 +313,7 @@ src/xscribe/
     capture.py     stage 4
     enrich.py      stage 5
     assemble.py    stage 6
+tools/xscribe-remote  run on another machine over ssh, fetch the bundle
 tools/vlm_server.py   optional local caption server
 tests/                unit tests - no video, model or ffmpeg required
 ```
@@ -290,8 +328,8 @@ uv run pytest
 
 The tests cover what can be exercised without a video: SRT handling and cue
 scoring, regrouping words into cues, the hashing and change metrics, keyframe
-selection against a synthetic scan cache, caption parsing, and bundle assembly
-against a fake working directory. Anything that shells out to ffmpeg, Whisper
+selection against a synthetic scan cache, scan-cache reuse, caption parsing,
+and bundle assembly against a fake working directory. Anything that shells out to ffmpeg, Whisper
 or tesseract is not covered.
 
 ## License
